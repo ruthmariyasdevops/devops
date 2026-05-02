@@ -20,13 +20,6 @@ A collection of production-tested Bash, PowerShell, and Python scripts for deplo
 | `keyvault-secret-rotate.ps1` | Rotates Key Vault secrets and updates App Service config |
 | `pipeline-trigger.ps1` | Triggers an Azure DevOps pipeline via REST API |
 
-### Python (`/python`)
-
-| Script | Description |
-|--------|-------------|
-| `newrelic-config-migrate.py` | Migrates New Relic alert policies and dashboards across environments |
-| `sonarqube-report.py` | Pulls SonarQube project metrics and generates a summary report |
-
 ## Usage
 
 Each script includes usage instructions in the header comments. Example:
@@ -44,4 +37,3 @@ Each script includes usage instructions in the header comments. Example:
 
 ![Bash](https://img.shields.io/badge/Bash-4EAA25?style=flat&logo=gnu-bash&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5391FE?style=flat&logo=powershell&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3776AB?style=flat&logo=python&logoColor=white)

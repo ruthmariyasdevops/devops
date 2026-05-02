@@ -1,0 +1,62 @@
+---
+- name: Deploy Application
+  hosts: appservers
+  become: true
+  gather_facts: true
+
+  vars:
+    app_name: "{{ app_name | default('myapp') }}"
+    app_version: "{{ app_version | default('latest') }}"
+    app_port: "{{ app_port | default(8080) }}"
+    deploy_dir: "/opt/{{ app_name }}"
+    backup_dir: "/opt/backups/{{ app_name }}"
+    registry_url: "{{ vault_registry_url }}"
+    registry_user: "{{ vault_registry_user }}"
+    registry_password: "{{ vault_registry_password }}"
+
+  pre_tasks:
+    - name: Validate required variables
+      assert:
+        that:
+          - app_name is defined
+          - app_version is defined
+        fail_msg: "app_name and app_version must be defined"
+
+    - name: Create backup of current deployment
+      copy:
+        src: "{{ deploy_dir }}"
+        dest: "{{ backup_dir }}/{{ ansible_date_time.iso8601 }}"
+        remote_src: true
+      ignore_errors: true
+
+  roles:
+    - role: common
+    - role: app-deploy
+
+  post_tasks:
+    - name: Wait for application to be healthy
+      uri:
+        url: "http://localhost:{{ app_port }}/health"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: health_check
+      retries: 10
+      delay: 15
+      until: health_check.status == 200
+
+    - name: Print deployment summary
+      debug:
+        msg: |
+          Deployment complete.
+          App    : {{ app_name }}
+          Version: {{ app_version }}
+          Host   : {{ inventory_hostname }}
+          Status : {{ health_check.status }}
+
+  handlers:
+    - name: Restart application
+      systemd:
+        name: "{{ app_name }}"
+        state: restarted
+        daemon_reload: true

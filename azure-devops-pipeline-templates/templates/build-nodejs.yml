@@ -1,0 +1,61 @@
+parameters:
+  - name: nodeVersion
+    type: string
+    default: '18.x'
+  - name: workingDirectory
+    type: string
+    default: '$(Build.SourcesDirectory)'
+  - name: runTests
+    type: boolean
+    default: true
+  - name: publishArtifact
+    type: boolean
+    default: true
+
+steps:
+  - task: NodeTool@0
+    displayName: 'Use Node.js ${{ parameters.nodeVersion }}'
+    inputs:
+      versionSpec: ${{ parameters.nodeVersion }}
+
+  - script: |
+      npm ci
+    displayName: 'Install Dependencies'
+    workingDirectory: ${{ parameters.workingDirectory }}
+
+  - script: |
+      npm run lint
+    displayName: 'Run Linter'
+    workingDirectory: ${{ parameters.workingDirectory }}
+    continueOnError: false
+
+  - ${{ if eq(parameters.runTests, true) }}:
+    - script: |
+        npm test -- --coverage --coverageReporters=cobertura
+      displayName: 'Run Unit Tests'
+      workingDirectory: ${{ parameters.workingDirectory }}
+
+    - task: PublishCodeCoverageResults@1
+      displayName: 'Publish Code Coverage'
+      inputs:
+        codeCoverageTool: Cobertura
+        summaryFileLocation: '${{ parameters.workingDirectory }}/coverage/cobertura-coverage.xml'
+
+  - script: |
+      npm run build
+    displayName: 'Build Application'
+    workingDirectory: ${{ parameters.workingDirectory }}
+
+  - ${{ if eq(parameters.publishArtifact, true) }}:
+    - task: ArchiveFiles@2
+      displayName: 'Archive Build Output'
+      inputs:
+        rootFolderOrFile: '${{ parameters.workingDirectory }}/dist'
+        includeRootFolder: false
+        archiveFile: '$(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip'
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Build Artifact'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)'
+        artifact: 'drop'

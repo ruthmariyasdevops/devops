@@ -1,0 +1,49 @@
+parameters:
+  - name: sonarProjectKey
+    type: string
+  - name: sonarProjectName
+    type: string
+  - name: sonarHostUrl
+    type: string
+    default: '$(SONAR_HOST_URL)'
+  - name: sonarToken
+    type: string
+    default: '$(SONAR_TOKEN)'
+  - name: qualityGateTimeout
+    type: number
+    default: 300
+
+steps:
+  - task: SonarQubePrepare@5
+    displayName: 'Prepare SonarQube Analysis'
+    inputs:
+      SonarQube: 'SonarQube-Connection'
+      scannerMode: 'MSBuild'
+      projectKey: ${{ parameters.sonarProjectKey }}
+      projectName: ${{ parameters.sonarProjectName }}
+      extraProperties: |
+        sonar.exclusions=**/obj/**,**/bin/**,**/wwwroot/**
+        sonar.coverage.exclusions=**/*Tests*/**
+        sonar.cs.opencover.reportsPaths=$(Agent.TempDirectory)/**/coverage.opencover.xml
+
+  - task: SonarQubeAnalyze@5
+    displayName: 'Run SonarQube Analysis'
+
+  - task: SonarQubePublish@5
+    displayName: 'Publish SonarQube Quality Gate'
+    inputs:
+      pollingTimeoutSec: ${{ parameters.qualityGateTimeout }}
+
+  - script: |
+      echo "Checking SonarQube Quality Gate status..."
+      STATUS=$(curl -s -u "${{ parameters.sonarToken }}:" \
+        "${{ parameters.sonarHostUrl }}/api/qualitygates/project_status?projectKey=${{ parameters.sonarProjectKey }}" \
+        | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['projectStatus']['status'])")
+      echo "Quality Gate status: $STATUS"
+      if [ "$STATUS" != "OK" ]; then
+        echo "##vso[task.logissue type=error]SonarQube Quality Gate FAILED. Review issues at ${{ parameters.sonarHostUrl }}"
+        exit 1
+      fi
+    displayName: 'Enforce Quality Gate'
+    env:
+      SONAR_TOKEN: ${{ parameters.sonarToken }}

@@ -1,0 +1,129 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: java-app-pipeline
+  labels:
+    app.kubernetes.io/version: "1.0"
+  annotations:
+    tekton.dev/displayName: "Java Application CI/CD Pipeline"
+    tekton.dev/description: "End-to-end pipeline: clone → build → scan → push → deploy"
+spec:
+  params:
+    - name: GIT_URL
+      type: string
+      description: Source repository URL
+    - name: GIT_REVISION
+      type: string
+      default: main
+    - name: IMAGE_NAME
+      type: string
+      description: Full image name (registry/repo/name:tag)
+    - name: IMAGE_TAG
+      type: string
+      default: latest
+    - name: SONAR_HOST_URL
+      type: string
+    - name: SONAR_PROJECT_KEY
+      type: string
+    - name: DEPLOY_NAMESPACE
+      type: string
+      default: app-dev
+    - name: OPENSHIFT_SERVER
+      type: string
+    - name: ENVIRONMENT
+      type: string
+      default: dev
+
+  workspaces:
+    - name: source
+    - name: maven-cache
+
+  tasks:
+    # ── Task 1: Clone ──────────────────────────────────────────────────────
+    - name: git-clone
+      taskRef:
+        name: git-clone
+        kind: ClusterTask
+      workspaces:
+        - name: output
+          workspace: source
+      params:
+        - name: url
+          value: $(params.GIT_URL)
+        - name: revision
+          value: $(params.GIT_REVISION)
+        - name: deleteExisting
+          value: "true"
+
+    # ── Task 2: Maven Build ────────────────────────────────────────────────
+    - name: maven-build
+      taskRef:
+        name: maven
+        kind: ClusterTask
+      runAfter: [git-clone]
+      workspaces:
+        - name: source
+          workspace: source
+        - name: maven-settings
+          workspace: maven-cache
+      params:
+        - name: GOALS
+          value: ["package", "-DskipTests=false", "-Dmaven.test.failure.ignore=false"]
+
+    # ── Task 3: SonarQube Scan ─────────────────────────────────────────────
+    - name: sonarqube-scan
+      taskRef:
+        name: sonarqube-scan
+      runAfter: [maven-build]
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: SONAR_HOST_URL
+          value: $(params.SONAR_HOST_URL)
+        - name: SONAR_PROJECT_KEY
+          value: $(params.SONAR_PROJECT_KEY)
+        - name: SONAR_PROJECT_NAME
+          value: $(params.SONAR_PROJECT_KEY)
+
+    # ── Task 4: Build & Push Image ─────────────────────────────────────────
+    - name: build-push-image
+      taskRef:
+        name: buildah-build-push
+      runAfter: [sonarqube-scan]
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: IMAGE
+          value: $(params.IMAGE_NAME):$(params.IMAGE_TAG)
+
+    # ── Task 5: Deploy ─────────────────────────────────────────────────────
+    - name: helm-deploy
+      taskRef:
+        name: helm-deploy
+      runAfter: [build-push-image]
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: RELEASE_NAME
+          value: $(params.SONAR_PROJECT_KEY)
+        - name: NAMESPACE
+          value: $(params.DEPLOY_NAMESPACE)
+        - name: IMAGE_NAME
+          value: $(params.IMAGE_NAME)
+        - name: IMAGE_TAG
+          value: $(params.IMAGE_TAG)
+        - name: ENVIRONMENT
+          value: $(params.ENVIRONMENT)
+        - name: OPENSHIFT_SERVER
+          value: $(params.OPENSHIFT_SERVER)
+
+  finally:
+    - name: notify-slack
+      taskRef:
+        name: slack-notify
+      params:
+        - name: MESSAGE
+          value: "Pipeline $(context.pipeline.name) finished with status: $(tasks.status)"

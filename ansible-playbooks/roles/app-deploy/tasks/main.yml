@@ -1,0 +1,57 @@
+---
+- name: Create application directory
+  file:
+    path: "{{ deploy_dir }}"
+    state: directory
+    owner: "{{ app_user | default('appuser') }}"
+    group: "{{ app_user | default('appuser') }}"
+    mode: '0755'
+
+- name: Log in to container registry
+  docker_login:
+    registry_url: "{{ registry_url }}"
+    username: "{{ registry_user }}"
+    password: "{{ registry_password }}"
+  no_log: true
+
+- name: Pull application Docker image
+  docker_image:
+    name: "{{ registry_url }}/{{ app_name }}"
+    tag: "{{ app_version }}"
+    source: pull
+    force_source: true
+
+- name: Stop existing container
+  docker_container:
+    name: "{{ app_name }}"
+    state: stopped
+  ignore_errors: true
+
+- name: Deploy application container
+  docker_container:
+    name: "{{ app_name }}"
+    image: "{{ registry_url }}/{{ app_name }}:{{ app_version }}"
+    state: started
+    restart_policy: unless-stopped
+    ports:
+      - "{{ app_port }}:{{ app_port }}"
+    env:
+      ENVIRONMENT: "{{ environment }}"
+      APP_VERSION: "{{ app_version }}"
+    volumes:
+      - "{{ deploy_dir }}/logs:/app/logs"
+    log_driver: json-file
+    log_options:
+      max-size: "100m"
+      max-file: "5"
+  notify: Restart application
+
+- name: Write deployment metadata
+  copy:
+    dest: "{{ deploy_dir }}/.deploy-info"
+    content: |
+      deployed_at={{ ansible_date_time.iso8601 }}
+      version={{ app_version }}
+      deployed_by={{ lookup('env', 'USER') }}
+      host={{ inventory_hostname }}
+    mode: '0644'

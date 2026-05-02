@@ -1,0 +1,100 @@
+include:
+  - local: 'templates/sonarqube.gitlab-ci.yml'
+  - local: 'templates/trivy-scan.gitlab-ci.yml'
+  - local: 'templates/openshift-deploy.gitlab-ci.yml'
+
+variables:
+  APP_NAME: "my-app"
+  IMAGE_NAME: "$REGISTRY_URL/$APP_NAME"
+  IMAGE_TAG: "$CI_COMMIT_SHORT_SHA"
+  HELM_CHART_PATH: "./helm/$APP_NAME"
+
+stages:
+  - build
+  - sast-scan
+  - container-scan
+  - test
+  - deploy-dev
+  - deploy-staging
+  - deploy-prod
+
+# ── Build ────────────────────────────────────────────────────────────────────
+docker-build:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  before_script:
+    - echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY_URL" -u "$REGISTRY_USER" --password-stdin
+  script:
+    - docker build -t "$IMAGE_NAME:$IMAGE_TAG" -t "$IMAGE_NAME:latest" .
+    - docker push "$IMAGE_NAME:$IMAGE_TAG"
+    - docker push "$IMAGE_NAME:latest"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# ── SAST Scan ────────────────────────────────────────────────────────────────
+sonarqube-check:
+  extends: .sonarqube-scan
+  variables:
+    SONAR_PROJECT_KEY: "$APP_NAME"
+    SONAR_PROJECT_NAME: "$APP_NAME"
+  needs: [docker-build]
+
+# ── Container Scan ───────────────────────────────────────────────────────────
+trivy-image-scan:
+  extends: .trivy-scan
+  variables:
+    SCAN_TARGET: "$IMAGE_NAME:$IMAGE_TAG"
+  needs: [docker-build]
+
+# ── Test ─────────────────────────────────────────────────────────────────────
+unit-tests:
+  stage: test
+  image: node:18-alpine
+  script:
+    - npm ci
+    - npm test -- --coverage
+  coverage: '/Lines\s*:\s*(\d+\.?\d*)%/'
+  artifacts:
+    when: always
+    reports:
+      junit: junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage/cobertura-coverage.xml
+  needs: [sonarqube-check, trivy-image-scan]
+
+# ── Deploy Dev ────────────────────────────────────────────────────────────────
+deploy-dev:
+  extends: .openshift-deploy
+  stage: deploy-dev
+  variables:
+    TARGET_NAMESPACE: "$APP_NAME-dev"
+    DEPLOY_ENV: "dev"
+  needs: [unit-tests]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ── Deploy Staging ────────────────────────────────────────────────────────────
+deploy-staging:
+  extends: .openshift-deploy
+  stage: deploy-staging
+  variables:
+    TARGET_NAMESPACE: "$APP_NAME-staging"
+    DEPLOY_ENV: "staging"
+  needs: [deploy-dev]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ── Deploy Production ─────────────────────────────────────────────────────────
+deploy-prod:
+  extends: .openshift-deploy
+  stage: deploy-prod
+  variables:
+    TARGET_NAMESPACE: "$APP_NAME-prod"
+    DEPLOY_ENV: "production"
+  needs: [deploy-staging]
+  when: manual
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'

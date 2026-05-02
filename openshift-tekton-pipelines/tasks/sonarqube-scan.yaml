@@ -1,0 +1,55 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: sonarqube-scan
+  labels:
+    app.kubernetes.io/version: "1.0"
+  annotations:
+    tekton.dev/displayName: "SonarQube Code Analysis"
+    tekton.dev/description: "Runs SonarQube SAST analysis and enforces quality gate"
+spec:
+  params:
+    - name: SONAR_HOST_URL
+      type: string
+      description: SonarQube server URL
+    - name: SONAR_PROJECT_KEY
+      type: string
+      description: SonarQube project key
+    - name: SONAR_PROJECT_NAME
+      type: string
+      description: SonarQube project display name
+    - name: SOURCE_DIR
+      type: string
+      default: "."
+      description: Path to source code within the workspace
+    - name: QUALITY_GATE_TIMEOUT
+      type: string
+      default: "300"
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: sonar-scan
+      image: sonarsource/sonar-scanner-cli:latest
+      workingDir: $(workspaces.source.path)/$(params.SOURCE_DIR)
+      env:
+        - name: SONAR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: sonarqube-secret
+              key: token
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        echo "Starting SonarQube analysis for project: $(params.SONAR_PROJECT_KEY)"
+
+        sonar-scanner \
+          -Dsonar.projectKey=$(params.SONAR_PROJECT_KEY) \
+          -Dsonar.projectName=$(params.SONAR_PROJECT_NAME) \
+          -Dsonar.host.url=$(params.SONAR_HOST_URL) \
+          -Dsonar.login=${SONAR_TOKEN} \
+          -Dsonar.qualitygate.wait=true \
+          -Dsonar.qualitygate.timeout=$(params.QUALITY_GATE_TIMEOUT)
+
+        echo "SonarQube analysis complete. Quality gate passed."

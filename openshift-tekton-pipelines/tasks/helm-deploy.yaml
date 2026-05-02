@@ -1,0 +1,75 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: helm-deploy
+  labels:
+    app.kubernetes.io/version: "1.0"
+  annotations:
+    tekton.dev/displayName: "Helm Deploy to OpenShift"
+    tekton.dev/description: "Deploys an application to OpenShift using Helm and verifies rollout"
+spec:
+  params:
+    - name: RELEASE_NAME
+      type: string
+    - name: CHART_PATH
+      type: string
+      default: "./helm"
+    - name: NAMESPACE
+      type: string
+    - name: IMAGE_NAME
+      type: string
+    - name: IMAGE_TAG
+      type: string
+    - name: ENVIRONMENT
+      type: string
+      default: "dev"
+    - name: OPENSHIFT_SERVER
+      type: string
+    - name: HELM_TIMEOUT
+      type: string
+      default: "5m"
+  workspaces:
+    - name: source
+  steps:
+    - name: helm-upgrade
+      image: alpine/helm:3.12.0
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: OPENSHIFT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: openshift-sa-token
+              key: token
+      script: |
+        #!/usr/bin/env sh
+        set -eu
+
+        apk add --no-cache curl
+
+        # Install oc CLI
+        curl -sLo /tmp/oc.tar.gz \
+          "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz"
+        tar -xzf /tmp/oc.tar.gz -C /usr/local/bin oc
+
+        echo "Logging in to OpenShift..."
+        oc login "$(params.OPENSHIFT_SERVER)" \
+          --token="${OPENSHIFT_TOKEN}" \
+          --insecure-skip-tls-verify
+
+        echo "Deploying $(params.RELEASE_NAME) to namespace $(params.NAMESPACE)..."
+        helm upgrade --install "$(params.RELEASE_NAME)" "$(params.CHART_PATH)" \
+          --namespace "$(params.NAMESPACE)" \
+          --create-namespace \
+          --set image.repository="$(params.IMAGE_NAME)" \
+          --set image.tag="$(params.IMAGE_TAG)" \
+          --set environment="$(params.ENVIRONMENT)" \
+          --wait \
+          --timeout "$(params.HELM_TIMEOUT)"
+
+        echo "Verifying rollout..."
+        oc rollout status deployment/"$(params.RELEASE_NAME)" \
+          -n "$(params.NAMESPACE)" \
+          --timeout=3m
+
+        echo "Deployment complete."
+        oc get pods -n "$(params.NAMESPACE)" -l "app=$(params.RELEASE_NAME)"

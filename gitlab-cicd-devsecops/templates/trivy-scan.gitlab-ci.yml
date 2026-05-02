@@ -1,0 +1,30 @@
+.trivy-scan:
+  stage: container-scan
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  variables:
+    TRIVY_NO_PROGRESS: "true"
+    TRIVY_CACHE_DIR: ".trivycache/"
+    SCAN_TARGET: ""    # override per job: image name or filesystem path
+  cache:
+    paths:
+      - .trivycache/
+  script:
+    - trivy image
+        --exit-code 0
+        --severity LOW,MEDIUM
+        --format template
+        --template "@/contrib/gitlab.tpl"
+        --output gl-container-scanning-report.json
+        "${SCAN_TARGET}"
+    - trivy image
+        --exit-code 1
+        --severity HIGH,CRITICAL
+        --no-progress
+        "${SCAN_TARGET}"
+  artifacts:
+    when: always
+    reports:
+      container_scanning: gl-container-scanning-report.json
+  allow_failure: false

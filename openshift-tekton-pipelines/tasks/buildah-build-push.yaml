@@ -1,0 +1,65 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: buildah-build-push
+  labels:
+    app.kubernetes.io/version: "1.0"
+  annotations:
+    tekton.dev/displayName: "Buildah Build & Push"
+    tekton.dev/description: "Builds a container image using Buildah and pushes to a registry"
+spec:
+  params:
+    - name: IMAGE
+      type: string
+      description: Full image name including registry and tag
+    - name: DOCKERFILE
+      type: string
+      default: ./Dockerfile
+    - name: CONTEXT
+      type: string
+      default: .
+    - name: TLSVERIFY
+      type: string
+      default: "true"
+  workspaces:
+    - name: source
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest of the built image
+  steps:
+    - name: build
+      image: registry.redhat.io/rhel8/buildah:latest
+      workingDir: $(workspaces.source.path)
+      securityContext:
+        privileged: true
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        buildah bud \
+          --tls-verify=$(params.TLSVERIFY) \
+          --layers \
+          -f $(params.DOCKERFILE) \
+          -t $(params.IMAGE) \
+          $(params.CONTEXT)
+        echo "Image built successfully."
+
+    - name: push
+      image: registry.redhat.io/rhel8/buildah:latest
+      securityContext:
+        privileged: true
+      env:
+        - name: REGISTRY_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: registry-credentials
+              key: .dockerconfigjson
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        buildah push \
+          --tls-verify=$(params.TLSVERIFY) \
+          $(params.IMAGE) \
+          docker://$(params.IMAGE)
+        DIGEST=$(buildah inspect --format '{{.FromImageDigest}}' $(params.IMAGE))
+        echo -n "${DIGEST}" | tee $(results.IMAGE_DIGEST.path)
+        echo "Image pushed: $(params.IMAGE)@${DIGEST}"

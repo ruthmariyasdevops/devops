@@ -1,0 +1,138 @@
+trigger:
+  branches:
+    include:
+      - main
+      - release/*
+  paths:
+    exclude:
+      - README.md
+      - docs/**
+
+pr:
+  branches:
+    include:
+      - main
+
+parameters:
+  - name: deployToProduction
+    displayName: 'Deploy to Production?'
+    type: boolean
+    default: false
+
+variables:
+  - group: 'app-pipeline-vars'
+  - name: appName
+    value: 'my-nodejs-app'
+  - name: containerRegistry
+    value: 'myacr.azurecr.io'
+
+resources:
+  repositories:
+    - repository: templates
+      type: github
+      name: ruthmariyas/azure-devops-pipeline-templates
+      ref: refs/heads/main
+
+stages:
+  # ── Stage 1: Build & Test ──────────────────────────────────────────────────
+  - stage: Build
+    displayName: 'Build & Test'
+    jobs:
+      - job: BuildJob
+        displayName: 'Build Node.js App'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - template: templates/build-nodejs.yml@templates
+            parameters:
+              nodeVersion: '18.x'
+              runTests: true
+
+  # ── Stage 2: Security Scan ─────────────────────────────────────────────────
+  - stage: SecurityScan
+    displayName: 'Security Scan'
+    dependsOn: Build
+    jobs:
+      - job: SonarScan
+        displayName: 'SonarQube SAST Scan'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - template: templates/sonarqube-scan.yml@templates
+            parameters:
+              sonarProjectKey: '$(appName)'
+              sonarProjectName: '$(appName)'
+
+      - job: ContainerScan
+        displayName: 'Build & Scan Container'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - template: templates/docker-build-push.yml@templates
+            parameters:
+              imageName: '$(containerRegistry)/$(appName)'
+              containerRegistry: 'ACR-ServiceConnection'
+              pushLatest: false
+
+  # ── Stage 3: Deploy Dev ────────────────────────────────────────────────────
+  - stage: DeployDev
+    displayName: 'Deploy → Dev'
+    dependsOn: SecurityScan
+    condition: succeeded()
+    jobs:
+      - deployment: DeployDev
+        environment: 'dev'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/deploy-azure-appservice.yml@templates
+                  parameters:
+                    appName: $(appName)
+                    environment: dev
+                    resourceGroup: 'rg-$(appName)-dev'
+                    azureSubscription: 'Azure-ServiceConnection'
+
+  # ── Stage 4: Deploy Staging ────────────────────────────────────────────────
+  - stage: DeployStaging
+    displayName: 'Deploy → Staging'
+    dependsOn: DeployDev
+    condition: succeeded()
+    jobs:
+      - deployment: DeployStaging
+        environment: 'staging'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/deploy-azure-appservice.yml@templates
+                  parameters:
+                    appName: $(appName)
+                    environment: staging
+                    resourceGroup: 'rg-$(appName)-staging'
+                    azureSubscription: 'Azure-ServiceConnection'
+
+  # ── Stage 5: Deploy Production ─────────────────────────────────────────────
+  - stage: DeployProduction
+    displayName: 'Deploy → Production'
+    dependsOn: DeployStaging
+    condition: and(succeeded(), or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('${{ parameters.deployToProduction }}', true)))
+    jobs:
+      - deployment: DeployProd
+        environment: 'production'        # requires manual approval gate in Azure DevOps
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/deploy-azure-appservice.yml@templates
+                  parameters:
+                    appName: $(appName)
+                    environment: production
+                    resourceGroup: 'rg-$(appName)-prod'
+                    azureSubscription: 'Azure-ServiceConnection'
